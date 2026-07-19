@@ -2,5 +2,6 @@ node_modules
 dist
 .git
 .env
-npm-debug.log
+*.log
 coverage
+README.md
