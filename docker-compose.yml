@@ -1,10 +1,6 @@
 services:
   backend:
-    image: my-node-app
-
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/dhruv-raichand/devlink-backend:${IMAGE_TAG:-latest}
 
     container_name: backend
 
@@ -36,7 +32,7 @@ services:
       start_period: 10s
 
   worker:
-    image: my-node-app
+    image: ghcr.io/dhruv-raichand/devlink-backend:${IMAGE_TAG:-latest}
 
     container_name: worker
 
@@ -58,6 +54,14 @@ services:
       REDIS_PORT: 6379
 
     restart: always
+
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'pgrep -f "npm run worker" || pgrep -f "node" || exit 1']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   redis:
     image: redis:7-alpine
