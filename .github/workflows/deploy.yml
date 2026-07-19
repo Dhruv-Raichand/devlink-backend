@@ -10,6 +10,8 @@ on:
       - 'docker-compose.yml'
       - 'package.json'
       - 'package-lock.json'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
 
 concurrency:
   group: backend-build-${{ github.ref }}
