@@ -10,9 +10,14 @@ on:
       - 'docker-compose.yml'
       - 'package.json'
       - 'package-lock.json'
-      - 'backend-deploy.sh'
-      - 'Dockerfile'
-      - '.dockerignore'
+
+concurrency:
+  group: backend-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build:
@@ -82,6 +87,51 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
+          envs: GITHUB_SHA
           script: |
-            cd /home/ubuntu/devlink-backend
-            ./backend-deploy.sh
+            set -e
+            cd ~/devlink-backend
+
+            PREV_TAG=$(cat .last_good_tag 2>/dev/null || echo "latest")
+            echo "Previous good tag: $PREV_TAG"
+
+            export IMAGE_TAG=$GITHUB_SHA
+            docker compose pull
+            docker compose up -d
+
+            check_health () {
+              local name=$1
+              for i in $(seq 1 30); do
+                STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$name" 2>/dev/null || echo "missing")
+                if [ "$STATUS" = "healthy" ]; then
+                  echo "$name is healthy"
+                  return 0
+                fi
+                if [ "$STATUS" = "unhealthy" ]; then
+                  echo "$name is unhealthy"
+                  docker compose logs "$name"
+                  return 1
+                fi
+                echo "Waiting for $name... ($STATUS)"
+                sleep 2
+              done
+              echo "Timed out waiting for $name"
+              docker compose logs "$name"
+              return 1
+            }
+
+            if check_health backend && check_health worker; then
+              echo "$GITHUB_SHA" > .last_good_tag
+              docker image prune -f
+              echo "Deploy succeeded"
+            else
+              echo "Deploy failed health checks — rolling back to $PREV_TAG"
+              export IMAGE_TAG=$PREV_TAG
+              docker compose up -d
+              if check_health backend && check_health worker; then
+                echo "Rollback to $PREV_TAG succeeded"
+              else
+                echo "Rollback also failed — manual intervention required"
+              fi
+              exit 1
+            fi
