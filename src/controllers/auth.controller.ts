@@ -137,15 +137,19 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
 
 export const logout = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
-    if (req.user) {
-      req.user.refreshToken = null;
-      await req.user.save();
+    // /logout has no auth middleware, so revoke by the refresh token itself.
+    const token = req.cookies.refreshToken;
+    if (token) {
+      await User.updateOne(
+        { refreshToken: hashToken(token) },
+        { $set: { refreshToken: null } }
+      );
     }
 
     res.clearCookie('refreshToken', { path: REFRESH_COOKIE_OPTIONS.path });
     res.clearCookie('accessToken', { path: ACCESS_COOKIE_OPTIONS.path });
 
-    req.log.info({ userId: req.user?._id }, 'User logged out');
+    req.log.info('User logged out');
 
     SendResponse(res, 200, 'Logout successful');
   }
