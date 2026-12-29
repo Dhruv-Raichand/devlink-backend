@@ -1,6 +1,11 @@
 import { Server, Socket } from 'socket.io';
 import crypto from 'crypto';
-import Chat, { IMessageInput } from '../models/chat.js';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
+import validator from 'validator';
+import Chat from '../models/chat.js';
+import User from '../models/user.js';
+import { areConnected } from './connection.js';
 import { Server as HttpServer } from 'http';
 import { logger } from '../logger/logger.js';
 
@@ -22,85 +27,113 @@ const initializeSocket = (server: HttpServer): Server => {
     },
   });
 
+  io.engine.use(cookieParser());
+
+  // Identity comes only from the signed access-token cookie, never from the client.
+  io.use((socket, next) => {
+    try {
+      const token = (socket.request as any).cookies?.accessToken;
+      const secret = process.env.ACCESS_TOKEN_SECRET_KEY;
+      if (!token || !secret) return next(new Error('unauthorized'));
+      const { userId } = jwt.verify(token, secret) as { userId?: string };
+      if (!userId) return next(new Error('unauthorized'));
+      socket.data.userId = userId;
+      next();
+    } catch {
+      next(new Error('unauthorized'));
+    }
+  });
+
+  const canChat = async (userId: string, targetUserId: unknown) =>
+    typeof targetUserId === 'string' &&
+    validator.isMongoId(targetUserId) &&
+    (await areConnected(userId, targetUserId));
+
   io.on('connection', (socket: Socket) => {
-    socket.on('register', (userId: string) => {
-      onlineUsers.set(userId, socket.id);
-      io.emit('userOnline', userId);
+    const userId: string = socket.data.userId;
+    const userRoom = `user:${userId}`;
+
+    socket.join(userRoom);
+    onlineUsers.set(userId, userRoom);
+    io.emit('userOnline', userId);
+    logger.info({ userId, socketId: socket.id }, 'User connected with socket');
+
+    socket.on('register', () => {
       socket.emit('onlineList', Array.from(onlineUsers.keys()));
-      logger.info(
-        { userId, socketId: socket.id },
-        'User connected with socket'
-      );
     });
 
-    socket.on('joinChat', ({ userId, targetUserId }: any) => {
-      const roomId = getSecretRoomId(userId, targetUserId);
-      socket.join(roomId);
-    });
-
-    socket.on(
-      'sendMessage',
-      async ({
-        firstName,
-        lastName,
-        photoUrl,
-        userId,
-        targetUserId,
-        text,
-      }: any) => {
-        try {
-          const roomId = getSecretRoomId(userId, targetUserId);
-
-          let chat = await Chat.findOne({
-            participants: { $all: [userId, targetUserId] },
-          });
-
-          if (!chat) {
-            chat = new Chat({
-              participants: [userId, targetUserId],
-              messages: [],
-            });
-          }
-
-          const message: IMessageInput = { senderId: userId, text };
-          chat.messages.push(message);
-          await chat.save();
-
-          const savedMessage = chat.messages.at(-1);
-          if (!savedMessage) return;
-
-          io.to(roomId).emit('messageReceived', {
-            firstName,
-            lastName,
-            photoUrl,
-            text,
-            createdAt: savedMessage.createdAt,
-          });
-
-          const targetSocketId = onlineUsers.get(targetUserId);
-          if (targetSocketId) {
-            io.to(targetSocketId).emit('newNotification', {
-              type: 'message',
-              from: firstName,
-              text,
-              targetUserId: userId,
-            });
-          }
-        } catch (err) {
-          logger.error({ err }, 'Socket message failed');
+    socket.on('joinChat', async (payload: any) => {
+      try {
+        const targetUserId = payload?.targetUserId;
+        if (!(await canChat(userId, targetUserId))) {
+          socket.emit('chatError', 'You can only message your connections.');
+          return;
         }
+        socket.join(getSecretRoomId(userId, targetUserId));
+      } catch (err) {
+        logger.error({ err }, 'Socket join failed');
       }
-    );
+    });
+
+    socket.on('sendMessage', async (payload: any) => {
+      try {
+        const targetUserId = payload?.targetUserId;
+        const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+        if (!text || text.length > 2000) {
+          socket.emit('chatError', 'Messages must be 1 to 2000 characters.');
+          return;
+        }
+        if (!(await canChat(userId, targetUserId))) {
+          socket.emit('chatError', 'You can only message your connections.');
+          return;
+        }
+
+        const sender = await User.findById(userId).select(
+          'firstName lastName photoUrl'
+        );
+        if (!sender) return;
+
+        let chat = await Chat.findOne({
+          participants: { $all: [userId, targetUserId] },
+        });
+        if (!chat) {
+          chat = new Chat({
+            participants: [userId, targetUserId],
+            messages: [],
+          });
+        }
+
+        chat.messages.push({ senderId: userId, text } as any);
+        await chat.save();
+
+        const savedMessage = chat.messages.at(-1);
+        if (!savedMessage) return;
+
+        io.to(getSecretRoomId(userId, targetUserId)).emit('messageReceived', {
+          firstName: sender.firstName,
+          lastName: sender.lastName,
+          photoUrl: sender.photoUrl,
+          text,
+          createdAt: savedMessage.createdAt,
+        });
+
+        io.to(`user:${targetUserId}`).emit('newNotification', {
+          type: 'message',
+          from: sender.firstName,
+          text,
+          targetUserId: userId,
+        });
+      } catch (err) {
+        logger.error({ err }, 'Socket message failed');
+      }
+    });
 
     socket.on('disconnect', () => {
-      for (const [userId, socketId] of onlineUsers.entries()) {
-        if (socketId === socket.id) {
-          onlineUsers.delete(userId);
-          io.emit('userOffline', userId);
-          logger.info({ socketId: socket.id }, 'Socket disconnected');
-          break;
-        }
-      }
+      // Another tab of the same user may still be connected.
+      if (io.sockets.adapter.rooms.get(userRoom)?.size) return;
+      onlineUsers.delete(userId);
+      io.emit('userOffline', userId);
+      logger.info({ socketId: socket.id }, 'Socket disconnected');
     });
   });
 
