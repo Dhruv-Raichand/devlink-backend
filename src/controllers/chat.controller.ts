@@ -4,6 +4,8 @@ import { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiError } from '../utils/apiError.js';
 import { SendResponse } from '../utils/sendResponse.js';
+import validator from 'validator';
+import { areConnected } from '../utils/connection.js';
 
 export const recentChat = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
@@ -63,6 +65,13 @@ export const chatWithUser = asyncHandler(
     if (!user) {
       req.log.warn('Chat request without authenticated user');
       throw new ApiError(401, 'Unauthorized');
+    }
+
+    if (
+      !validator.isMongoId(targetUserId) ||
+      !(await areConnected(user._id.toString(), targetUserId))
+    ) {
+      throw new ApiError(403, 'You can only message your connections.');
     }
 
     let chat: ChatDocument | null = await Chat.findOne({
