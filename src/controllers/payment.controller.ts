@@ -8,6 +8,7 @@ import {
 import { validateWebhookSignature } from 'razorpay/dist/utils/razorpay-utils.js';
 import User from '../models/user.js';
 import crypto from 'crypto';
+import { sanitizeUser } from '../utils/helper.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { Request, Response } from 'express';
 import { ApiError } from '../utils/apiError.js';
@@ -18,6 +19,10 @@ export const createPayment = asyncHandler(
     if (!req.user) {
       req.log.warn('Payment creation attempted without authentication');
       throw new ApiError(401, 'Unauthorized');
+    }
+
+    if (process.env.PAYMENTS_ENABLED !== 'true') {
+      throw new ApiError(503, 'Paid plans are not available yet.');
     }
 
     const { membershipType, billingCycle } = req.body;
@@ -230,7 +235,8 @@ export const getPaymentStatus = asyncHandler(
     }
 
     if (payment.status === 'captured') {
-      const user = await User.findById(req.user._id).select('-password');
+      const user = await User.findById(req.user._id);
+      if (!user) throw new ApiError(404, 'User not found');
 
       req.log.info(
         {
@@ -241,7 +247,10 @@ export const getPaymentStatus = asyncHandler(
         'Payment status retrieved'
       );
 
-      SendResponse(res, 200, 'Payment status retrieved successfully', user);
+      SendResponse(res, 200, 'Payment status retrieved successfully', {
+        ready: true,
+        user: sanitizeUser(user),
+      });
       return;
     }
 
@@ -254,6 +263,8 @@ export const getPaymentStatus = asyncHandler(
       'Payment status retrieved'
     );
 
-    SendResponse(res, 200, 'Payment status retrieved successfully');
+    SendResponse(res, 200, 'Payment status retrieved successfully', {
+      ready: false,
+    });
   }
 );
