@@ -127,7 +127,8 @@ export const getFeed = asyncHandler(
     };
 
     const [users, totalCount] = await Promise.all([
-      User.find(query).select(SAFE_USER_FIELDS).skip(skip).limit(limit),
+      User.find(query).select(SAFE_USER_FIELDS).sort({ _id: 1 })
+      .skip(skip).limit(limit),
       User.countDocuments(query),
     ]);
 
