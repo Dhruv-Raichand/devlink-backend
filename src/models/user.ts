@@ -40,7 +40,7 @@ const userSchema = new mongoose.Schema<
     firstName: {
       type: String,
       required: true,
-      minlength: 3,
+      minlength: 2,
       maxlength: 20,
     },
 
@@ -95,7 +95,7 @@ const userSchema = new mongoose.Schema<
       // default:
       //   'https://storage.needpix.com/rsynced_images/blank-profile-picture-973460_1280.png',
       validate(value: string) {
-        if (!validator.isURL(value)) {
+        if (value && !validator.isURL(value)) {
           throw new Error('Invalid photoUrl');
         }
       },
@@ -103,7 +103,7 @@ const userSchema = new mongoose.Schema<
 
     about: {
       type: String,
-      default: 'This is the default about section.',
+      default: '',
       maxlength: 500,
     },
 
