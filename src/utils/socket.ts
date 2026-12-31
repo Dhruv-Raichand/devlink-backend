@@ -75,16 +75,26 @@ const initializeSocket = (server: HttpServer): Server => {
       }
     });
 
-    socket.on('sendMessage', async (payload: any) => {
+    socket.on('leaveChat', (payload: any) => {
+      if (typeof payload?.targetUserId === 'string') {
+        socket.leave(getSecretRoomId(userId, payload.targetUserId));
+      }
+    });
+
+    socket.on('sendMessage', async (payload: any, ack?: (res: object) => void) => {
+      const fail = (error: string) =>
+        typeof ack === 'function'
+          ? ack({ ok: false, error })
+          : socket.emit('chatError', error);
       try {
         const targetUserId = payload?.targetUserId;
         const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
         if (!text || text.length > 2000) {
-          socket.emit('chatError', 'Messages must be 1 to 2000 characters.');
+          fail('Messages must be 1 to 2000 characters.');
           return;
         }
         if (!(await canChat(userId, targetUserId))) {
-          socket.emit('chatError', 'You can only message your connections.');
+          fail('You can only message your connections.');
           return;
         }
 
@@ -110,12 +120,17 @@ const initializeSocket = (server: HttpServer): Server => {
         if (!savedMessage) return;
 
         io.to(getSecretRoomId(userId, targetUserId)).emit('messageReceived', {
+          _id: (savedMessage as any)._id,
+          senderId: userId,
+          receiverId: targetUserId,
           firstName: sender.firstName,
           lastName: sender.lastName,
           photoUrl: sender.photoUrl,
           text,
           createdAt: savedMessage.createdAt,
         });
+
+        if (typeof ack === 'function') ack({ ok: true });
 
         io.to(`user:${targetUserId}`).emit('newNotification', {
           type: 'message',
@@ -125,6 +140,7 @@ const initializeSocket = (server: HttpServer): Server => {
         });
       } catch (err) {
         logger.error({ err }, 'Socket message failed');
+        fail('Message could not be sent.');
       }
     });
 
